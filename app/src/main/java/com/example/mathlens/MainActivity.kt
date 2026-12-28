@@ -89,23 +89,46 @@ class MainActivity : ComponentActivity() {
         val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
         recognizer.process(image)
             .addOnSuccessListener { result ->
-                val candidates = result.textBlocks.flatMap { it.lines }.map { it.text }
+                // Always expose OCR output, even when it is not a valid calculation.
+                // This makes it possible to tell whether the camera/OCR or parser is failing.
+                val candidates = result.textBlocks.flatMap { block -> block.lines.map { it.text } }
+                val rawText = candidates.joinToString(" | ").ifBlank { "No text detected yet — move closer or improve lighting." }
+
+                var matchedExpression: String? = null
+                var matchedAnswer: String? = null
                 for (candidate in candidates) {
-                    val evaluated = ExpressionSolver.evaluateOcr(candidate) ?: continue
-                    if (candidate != lastResult) {
-                        lastResult = candidate
-                        runOnUiThread {
-                            expressionText.text = candidate
-                            answerText.text = evaluated
-                            statusText.text = "LIVE RESULT · Check the recognised expression"
+                    val evaluated = ExpressionSolver.evaluateOcr(candidate)
+                    if (evaluated != null) {
+                        matchedExpression = candidate
+                        matchedAnswer = evaluated
+                        break
+                    }
+                }
+
+                runOnUiThread {
+                    if (matchedExpression != null && matchedAnswer != null) {
+                        expressionText.text = matchedExpression
+                        answerText.text = matchedAnswer
+                        statusText.text = "LIVE RESULT · Check the recognised expression"
+                    } else {
+                        expressionText.text = rawText
+                        answerText.text = "—"
+                        statusText.text = if (candidates.isEmpty()) {
+                            "SCANNING · No text detected. Move closer and improve lighting."
+                        } else {
+                            "TEXT DETECTED · No supported calculation found"
                         }
                     }
-                    break
                 }
                 lastUpdate = System.currentTimeMillis()
             }
-            .addOnFailureListener {
-                runOnUiThread { statusText.text = "Recognition hiccup. Keep the expression in view." }
+            .addOnFailureListener { error ->
+                runOnUiThread {
+                    statusText.text = "OCR ERROR: ${error.localizedMessage ?: "Unknown recognition error"}"
+                    expressionText.text = "Recognition failed"
+                    answerText.text = "—"
+                }
+                lastUpdate = System.currentTimeMillis()
             }
             .addOnCompleteListener {
                 processing.set(false)
